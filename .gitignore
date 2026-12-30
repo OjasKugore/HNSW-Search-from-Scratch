@@ -2,6 +2,7 @@
 hnsw_demo
 test_hnsw
 hnsw_bench
+*.exe
 
 # Object files & symbols
 *.o
@@ -17,3 +18,8 @@ hnsw_bench
 # Generated macOS bundle and its build cache
 /VectorSearch.app/
 /.build/vector-search/
+
+# Python cache and Windows UI index cache
+__pycache__/
+*.pyc
+/.build/glove_ui/

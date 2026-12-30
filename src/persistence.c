@@ -1,6 +1,9 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "hnsw.h"
 
+#include <errno.h>
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -8,8 +11,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 /* Integers and binary32 coordinates use little-endian byte order on disk. */
 _Static_assert(CHAR_BIT == 8 && sizeof(float) == 4 && FLT_RADIX == 2 &&
@@ -60,6 +71,41 @@ int hnsw_save(const HNSWIndex *idx, const char *path) {
     else if (idx->dist_fn == dist_cosine) metric = METRIC_COSINE;
     else return 0;
 
+#ifdef _WIN32
+    static unsigned long temp_counter = 0;
+    size_t size = strlen(path);
+    if (size > SIZE_MAX - 64) return 0;
+    char *temporary = malloc(size + 64);
+    if (!temporary) return 0;
+
+    int fd = -1;
+    DWORD pid = GetCurrentProcessId();
+    unsigned long seq = ++temp_counter;
+    for (int attempt = 0; attempt < 128; attempt++) {
+        snprintf(temporary, size + 64, "%s.tmp.%lu.%lu.%d",
+                 path, (unsigned long)pid, seq, attempt);
+        fd = _open(temporary, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY,
+                   _S_IREAD | _S_IWRITE);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    int ok = 0;
+    if (fd >= 0) {
+        FILE *file = _fdopen(fd, "wb");
+        if (file) {
+            ok = write_index(file, idx, metric);
+            if (fclose(file) != 0) ok = 0;
+        } else {
+            _close(fd);
+        }
+        if (ok) {
+            ok = MoveFileExA(temporary, path,
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        }
+        if (!ok) _unlink(temporary);
+    }
+    free(temporary);
+    return ok;
+#else
     const char suffix[] = ".XXXXXX";
     size_t size = strlen(path);
     if (size > SIZE_MAX - sizeof(suffix)) return 0;
@@ -82,6 +128,7 @@ int hnsw_save(const HNSWIndex *idx, const char *path) {
     }
     free(temporary);
     return ok;
+#endif
 }
 
 typedef struct {
@@ -207,12 +254,23 @@ HNSWIndex *hnsw_load(const char *path) {
     if (!path || !*path) return NULL;
     FILE *file = fopen(path, "rb");
     if (!file) return NULL;
-    struct stat st;
     HNSWIndex *idx = NULL;
+#ifdef _WIN32
+    HANDLE handle = (HANDLE)_get_osfhandle(_fileno(file));
+    LARGE_INTEGER size;
+    if (handle != INVALID_HANDLE_VALUE &&
+        GetFileType(handle) == FILE_TYPE_DISK &&
+        GetFileSizeEx(handle, &size) && size.QuadPart >= 0) {
+        Reader in = {file, (uint64_t)size.QuadPart};
+        idx = read_index(&in);
+    }
+#else
+    struct stat st;
     if (fstat(fileno(file), &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
         Reader in = {file, (uint64_t)st.st_size};
         idx = read_index(&in);
     }
+#endif
     fclose(file);
     return idx;
 }

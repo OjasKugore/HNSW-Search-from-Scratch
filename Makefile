@@ -1,4 +1,14 @@
+ifeq ($(OS),Windows_NT)
+SHELL := cmd.exe
+EXE := .exe
+ifeq ($(origin CC),default)
+CC := gcc
+endif
+else
+EXE :=
 CC ?= cc
+endif
+
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic
 LDLIBS += -lm
@@ -7,20 +17,38 @@ CORE = src/vector.c src/heap.c src/utils.c src/graph.c src/hnsw.c src/persistenc
 HEADERS = $(wildcard src/*.h)
 
 .PHONY: all test benchmark clean
-all: hnsw_demo
+all: hnsw_demo$(EXE)
 
-hnsw_demo: src/main.c $(CORE) $(HEADERS)
+hnsw_demo$(EXE): src/main.c $(CORE) $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/main.c $(CORE) $(LDLIBS)
 
-test_hnsw: tests/test_hnsw.c tests/workload.h $(CORE) $(HEADERS)
+test_hnsw$(EXE): tests/test_hnsw.c tests/workload.h $(CORE) $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_hnsw.c $(CORE) $(LDLIBS)
 
+hnsw_bench$(EXE): tests/benchmark.c tests/workload.h $(CORE) $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/benchmark.c $(CORE) $(LDLIBS)
+
+ifeq ($(OS),Windows_NT)
+test: test_hnsw$(EXE) hnsw_demo$(EXE)
+	.\test_hnsw$(EXE)
+	powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_cli.ps1 .\hnsw_demo$(EXE)
+
+benchmark: hnsw_bench$(EXE)
+	.\hnsw_bench$(EXE) $(N)
+
+.PHONY: app
+app:
+	@echo The desktop app requires macOS. Use mingw32-make to build the command-line program. >&2
+	@exit /b 1
+
+clean:
+	@if exist hnsw_demo.exe del /q hnsw_demo.exe
+	@if exist test_hnsw.exe del /q test_hnsw.exe
+	@if exist hnsw_bench.exe del /q hnsw_bench.exe
+else
 test: test_hnsw hnsw_demo
 	./test_hnsw
 	sh tests/test_cli.sh
-
-hnsw_bench: tests/benchmark.c tests/workload.h $(CORE) $(HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/benchmark.c $(CORE) $(LDLIBS)
 
 benchmark: hnsw_bench
 	./hnsw_bench $(N)
@@ -87,3 +115,4 @@ endif
 clean:
 	$(RM) hnsw_demo test_hnsw hnsw_bench
 	$(RM) -r hnsw_demo.dSYM test_hnsw.dSYM hnsw_bench.dSYM VectorSearch.app VectorSearch.app.dSYM .build/vector-search
+endif

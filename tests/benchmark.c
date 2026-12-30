@@ -1,17 +1,43 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 #include "workload.h"
 #include "../src/vector.h"
 
 enum { dimensions = 128, query_count = 100, neighbors = 10 };
 
+#ifdef _WIN32
+static double monotonic_seconds(void) {
+    static LARGE_INTEGER freq;
+    static int init = 0;
+    if (!init) {
+        if (!QueryPerformanceFrequency(&freq)) {
+            fputs("QueryPerformanceFrequency failed.\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+        init = 1;
+    }
+    LARGE_INTEGER now;
+    if (!QueryPerformanceCounter(&now)) {
+        fputs("QueryPerformanceCounter failed.\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+    return (double)now.QuadPart / (double)freq.QuadPart;
+}
+#else
 static double monotonic_seconds(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
@@ -20,6 +46,7 @@ static double monotonic_seconds(void) {
     }
     return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
 }
+#endif
 
 static int benchmark_size(int count) {
     uint32_t data_seed = 2026, query_seed = 42;

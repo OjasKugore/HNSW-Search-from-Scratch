@@ -12,12 +12,20 @@ On a fresh checkout, double-click **Open Vector Search.command**. The launcher u
 
 ## Run the command-line demo
 
-Use a C11 compiler, Make, and a POSIX system such as Linux or macOS. The bundled examples work offline.
+Use a C11 compiler and GNU Make on Windows (MinGW-w64), Linux, or macOS. The bundled examples work offline.
 
 ```sh
 make
 ./hnsw_demo
 make test
+```
+
+On Windows with MinGW-w64 (`gcc` and `mingw32-make`):
+
+```powershell
+mingw32-make
+.\hnsw_demo.exe
+mingw32-make test
 ```
 
 The default demo indexes 1,000 generated vectors and checks 10 queries against exact search. The test suite checks the graph, distance functions, saved indexes, command-line behavior, and recall.

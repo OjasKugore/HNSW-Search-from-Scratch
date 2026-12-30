@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "hnsw.h"
 
 #include <ctype.h>
@@ -9,8 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #include <time.h>
+#endif
 
 typedef struct {
     const char *vectors, *load, *save, *word, *coordinates;
@@ -48,6 +55,90 @@ static int positive_integer(const char *text, int *out) {
         return 0;
     }
     *out = (int)n;
+    return 1;
+}
+
+static int same_file(const char *a, const char *b) {
+#ifdef _WIN32
+    HANDLE ha = CreateFileA(a, 0,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (ha == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    HANDLE hb = CreateFileA(b, 0,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hb == INVALID_HANDLE_VALUE) {
+        CloseHandle(ha);
+        return 0;
+    }
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    int same = GetFileInformationByHandle(ha, &ia) &&
+               GetFileInformationByHandle(hb, &ib) &&
+               ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+               ia.nFileIndexHigh == ib.nFileIndexHigh &&
+               ia.nFileIndexLow == ib.nFileIndexLow;
+    CloseHandle(ha);
+    CloseHandle(hb);
+    return same;
+#else
+    struct stat input, output;
+    return stat(a, &input) == 0 && stat(b, &output) == 0 &&
+           input.st_dev == output.st_dev && input.st_ino == output.st_ino;
+#endif
+}
+
+static char *dup_string(const char *s) {
+    size_t len = strlen(s) + 1;
+    char *copy = malloc(len);
+    if (copy) {
+        memcpy(copy, s, len);
+    }
+    return copy;
+}
+
+static int read_line(char **line, size_t *capacity, size_t *out_len, FILE *fp) {
+    if (!line || !capacity || !out_len || !fp) {
+        return -1;
+    }
+    if (!*line || *capacity < 2) {
+        size_t init = 256;
+        char *buf = realloc(*line, init);
+        if (!buf) {
+            return -1;
+        }
+        *line = buf;
+        *capacity = init;
+    }
+    size_t len = 0;
+    int ch;
+    while ((ch = getc(fp)) != EOF) {
+        if (len + 1 >= *capacity) {
+            if (*capacity > SIZE_MAX / 2) {
+                return -1;
+            }
+            size_t next = *capacity * 2;
+            char *buf = realloc(*line, next);
+            if (!buf) {
+                return -1;
+            }
+            *line = buf;
+            *capacity = next;
+        }
+        (*line)[len++] = (char)ch;
+        if (ch == '\n') {
+            break;
+        }
+    }
+    if (ferror(fp)) {
+        return -1;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    (*line)[len] = '\0';
+    *out_len = len;
     return 1;
 }
 
@@ -108,13 +199,9 @@ static int parse_options(Options *o, int argc, char **argv) {
         fputs("--numeric requires --vectors.\n", stderr);
         return 0;
     }
-    if (o->vectors && o->save) {
-        struct stat input, output;
-        if (stat(o->vectors, &input) == 0 && stat(o->save, &output) == 0 &&
-            input.st_dev == output.st_dev && input.st_ino == output.st_ino) {
-            fputs("The output index would replace the input vectors. Select another --save path.\n", stderr);
-            return 0;
-        }
+    if (o->vectors && o->save && same_file(o->vectors, o->save)) {
+        fputs("The output index would replace the input vectors. Select another --save path.\n", stderr);
+        return 0;
     }
     if (o->M && (o->M < 2 || o->M > HNSW_MAX_M)) {
         fprintf(stderr, "--M must be between 2 and %d.\n", HNSW_MAX_M);
@@ -188,9 +275,10 @@ static HNSWIndex *read_vectors(const Options *o) {
     size_t capacity = 0, line_number = 0;
     int dim = o->dim, limit = o->limit ? o->limit : 50000;
     while (!idx || idx->node_count < limit) {
-        ssize_t length = getline(&line, &capacity, fp);
-        if (length < 0) {
-            if (!feof(fp)) {
+        size_t length = 0;
+        int status = read_line(&line, &capacity, &length, fp);
+        if (status <= 0) {
+            if (status < 0) {
                 perror(o->vectors);
                 goto fail;
             }
@@ -198,7 +286,7 @@ static HNSWIndex *read_vectors(const Options *o) {
         }
         ++line_number;
         char *row = skip_space(line);
-        if (memchr(line, '\0', (size_t)length)) {
+        if (memchr(line, '\0', length)) {
             fprintf(stderr, "%s:%zu: unexpected null byte.\n", o->vectors, line_number);
             goto fail;
         }
@@ -236,7 +324,7 @@ static HNSWIndex *read_vectors(const Options *o) {
             fprintf(stderr, "%s:%zu: cannot insert vector.\n", o->vectors, line_number);
             goto fail;
         }
-        if (word && !(idx->nodes[id]->label = strdup(word))) {
+        if (word && !(idx->nodes[id]->label = dup_string(word))) {
             fputs("Cannot allocate a word label.\n", stderr);
             goto fail;
         }
@@ -292,11 +380,25 @@ typedef struct {
     double approx_seconds, exact_seconds, recall;
 } Measurements;
 
+#ifdef _WIN32
+static double now(void) {
+    static LARGE_INTEGER freq;
+    static int init = 0;
+    if (!init) {
+        QueryPerformanceFrequency(&freq);
+        init = 1;
+    }
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart / (double)freq.QuadPart;
+}
+#else
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
+#endif
 
 /* Compact the result in place. Tied vectors can appear before the query word. */
 static void exclude_id(KNNResult *results, int count, int k, int exclude) {
@@ -444,8 +546,8 @@ static int interactive(HNSWIndex *idx, int k, int verify, int words) {
     printf("Enter one %s per line. End input with EOF.\n", words ? "word" : "vector");
     for (;;) {
         fflush(stdout);
-        ssize_t length = getline(&line, &capacity, stdin);
-        if (length < 0) {
+        size_t length = 0;
+        if (read_line(&line, &capacity, &length, stdin) <= 0) {
             break;
         }
         while (length && isspace((unsigned char)line[length - 1])) {

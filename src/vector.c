@@ -6,9 +6,11 @@
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
-#elif defined(__SSE__)
+#elif defined(__SSE__) || defined(_M_X64) || defined(_M_AMD64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#define HNSW_USE_SSE 1
 #include <xmmintrin.h>
-#if defined(__SSE2__)
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define HNSW_USE_SSE2 1
 #include <emmintrin.h>
 #endif
 #endif
@@ -182,7 +184,7 @@ float dist_cosine(const float *a, const float *b, int dim) {
     if (similarity < -1.0) similarity = -1.0;
     return (float)(1.0 - similarity);
 }
-#elif defined(__SSE__)
+#elif defined(HNSW_USE_SSE)
 float dist_l2_sq(const float *a, const float *b, int dim) {
     __m128 sum = _mm_setzero_ps();
     int i = 0;
@@ -219,7 +221,7 @@ float dist_dot(const float *a, const float *b, int dim) {
     return dot;
 }
 
-#if defined(__SSE2__)
+#if defined(HNSW_USE_SSE2)
 float dist_cosine(const float *a, const float *b, int dim) {
     /* Double precision keeps the product of any two finite float inputs in range. */
     __m128d sum_aa = _mm_setzero_pd();

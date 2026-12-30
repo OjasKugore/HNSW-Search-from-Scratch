@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -10,7 +12,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "workload.h"
 #include "../src/graph.h"
@@ -338,11 +346,27 @@ static void test_recall(void) {
     hnsw_free(index);
 }
 
+static char *test_strdup(const char *s) {
+    size_t len = strlen(s) + 1;
+    char *copy = malloc(len);
+    assert(copy != NULL);
+    memcpy(copy, s, len);
+    return copy;
+}
+
 static void test_persistence(float (*metric)(const float *, const float *, int)) {
     enum { count = 80, dim = 7, k = 10 };
+#ifdef _WIN32
+    char dir[MAX_PATH];
+    char path[MAX_PATH];
+    DWORD dir_len = GetTempPathA(sizeof(dir), dir);
+    assert(dir_len > 0 && dir_len < sizeof(dir));
+    assert(GetTempFileNameA(dir, "hns", 0, path) != 0);
+#else
     char path[] = "/tmp/hnsw-test-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0 && close(fd) == 0);
+#endif
     HNSWIndex *index = hnsw_create(dim, 4, 32, 12, metric);
     uint32_t seed = 193;
     float sample[dim];
@@ -356,7 +380,7 @@ static void test_persistence(float (*metric)(const float *, const float *, int))
         fill_sample(sample, dim, &seed);
         assert(hnsw_insert(index, sample, i));
     }
-    index->nodes[0]->label = strdup("first-word");
+    index->nodes[0]->label = test_strdup("first-word");
     assert(index->nodes[0]->label);
     assert(hnsw_save(index, path));
     HNSWIndex *custom = hnsw_create(dim, 4, 32, 12, dist_dot);
@@ -414,7 +438,11 @@ static void test_persistence(float (*metric)(const float *, const float *, int))
     assert(file);
     assert(fseek(file, -1, SEEK_END) == 0);
     long length = ftell(file);
+#ifdef _WIN32
+    assert(length > 0 && _chsize_s(_fileno(file), length) == 0);
+#else
     assert(length > 0 && ftruncate(fileno(file), length) == 0);
+#endif
     assert(fclose(file) == 0);
     assert(!hnsw_load(path));
     file = fopen(path, "wb");
